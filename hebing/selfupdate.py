@@ -173,23 +173,36 @@ def _fetch_any(urls, dst_path, timeout=180):
     raise RuntimeError("下载失败：%s" % (last,))
 
 
-def apply_update(zip_url=None, zip_urls=None):
-    """下载并覆盖程序文件。返回被替换的文件数。"""
-    info = {} if (zip_url or zip_urls) else check()
-    urls = list(zip_urls or [])
-    if zip_url:
-        urls.insert(0, zip_url)
-    if not urls:
+def _urls_for_tag(repo, tag):
+    # 按「仓库 + 版本」解析下载地址。
+    # 只用 GitHub 官方接口，不接受调用方给的任意 URL——否则任何能打到
+    # 本地服务的网页，都能让程序下载并执行攻击者的代码（见 issue #1）。
+    url = "https://api.github.com/repos/%s/releases/tags/%s" % (repo, tag)
+    data = json.loads(_get(url).decode("utf-8", "ignore"))
+    return _download_candidates(data)
+
+
+def apply_update(repo=None, tag=None):
+    # 下载并覆盖程序文件。返回被替换的文件数。
+    # 只接受「仓库 + 版本」：不接受任何外部 URL。
+    conf = load_conf()
+    repo = (repo or conf.get("repo") or "").strip()
+    if not repo:
+        raise RuntimeError("未配置更新源（owner/repo），无法更新")
+    if tag:
+        urls = _urls_for_tag(repo, tag)
+    else:
+        info = check()
         urls = list(info.get("zip_urls") or [])
-    if not urls and info.get("zip_url"):
-        urls = [info["zip_url"]]
+        if not urls and info.get("zip_url"):
+            urls = [info["zip_url"]]
     if not urls:
-        raise RuntimeError(info.get("error") or info.get("message") or "没有可用的下载地址")
+        raise RuntimeError("没有可用的下载地址")
 
     tmp = tempfile.mkdtemp(prefix="mutitoo_upd_")
     try:
         zip_path = os.path.join(tmp, "update.zip")
-        used = _fetch_any(urls, zip_path)
+        _fetch_any(urls, zip_path)
 
         extract_dir = os.path.join(tmp, "x")
         os.makedirs(extract_dir, exist_ok=True)

@@ -618,7 +618,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/update/apply":
             body = self._read_json()
             try:
-                n = upd.apply_update(body.get("zip_url"), body.get("zip_urls"))
+                # 只认「仓库 + 版本」，不接受调用方给的下载地址
+                n = upd.apply_update(repo=body.get("repo"), tag=body.get("tag"))
                 self._json({"ok": True, "files": n,
                             "message": "更新已下载并覆盖，重启程序后生效"})
             except Exception as exc:
