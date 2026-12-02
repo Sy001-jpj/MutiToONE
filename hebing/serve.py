@@ -3,9 +3,11 @@
 
 不依赖第三方 Web 框架，只用标准库；构建在后台线程跑，前端轮询进度。
 """
+import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -35,6 +37,9 @@ WEBUI = os.path.join(HERE, "webui.html")
 COMPONENTS_HTML = os.path.join(HERE, "components.html")
 UPDATE_HTML = os.path.join(HERE, "update.html")
 TITLE = "江苏省公务员录用考试《行政职业能力测验》（A类）真题与解析合订本"
+
+# 写操作令牌：没有它，任何网页都能通过 POST 驱动本机服务（见 issue #1）
+TOKEN = secrets.token_urlsafe(32)
 
 _LOCK = threading.Lock()
 _OUTPUTS = {}          # 文件名 -> 绝对路径（支持存到任意目录）
@@ -498,7 +503,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self.headers.get("Origin")
+        if origin and origin in self._local_origins():
+            # 只回显本机 Origin。用通配符的话，任意网页都能读本机接口的返回
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -515,11 +524,37 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    # ---- 访问控制（见 issue #1）
+    def _local_origins(self):
+        # 本机可接受的 Origin
+        port = self.server.server_address[1]
+        return ("http://127.0.0.1:%d" % port, "http://localhost:%d" % port)
+
+    def _origin_ok(self):
+        origin = self.headers.get("Origin")
+        # 没有 Origin 的（curl、脚本）不判为跨站，但仍然要过令牌这一关
+        return (not origin) or (origin in self._local_origins())
+
+    def _token_ok(self):
+        token = self.headers.get("X-MutiToONE-Token") or ""
+        return hmac.compare_digest(token, TOKEN)
+
+    def _deny(self, why):
+        self._json({"error": why}, 403)
+
     # ---- GET
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         try:
+            if u.path.startswith("/api/"):
+                # 跨站一律拒绝；除 /api/ping 与 /api/download 外都要带本地令牌
+                if not self._origin_ok():
+                    self._deny("拒绝跨站访问本地接口")
+                    return
+                if u.path not in ("/api/ping", "/api/download") and not self._token_ok():
+                    self._deny("缺少本地令牌，请刷新工作台页面后重试")
+                    return
             if u.path in ("/", "/index.html"):
                 with open(WEBUI, "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
@@ -534,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if u.path == "/api/ping":
                 self._json({"ok": True, "dir": _initial_dir() or default_dir(),
-                            "outdir": OUTDIR})
+                            "outdir": OUTDIR, "token": TOKEN})
                 return
             if u.path == "/api/status":
                 self._json(_snapshot())
@@ -579,6 +614,13 @@ class Handler(BaseHTTPRequestHandler):
     # ---- POST
     def do_POST(self):
         u = urlparse(self.path)
+        # 写操作：必须来自本机页面，并且带正确的本地令牌
+        if not self._origin_ok():
+            self._deny("拒绝跨站访问本地接口")
+            return
+        if not self._token_ok():
+            self._deny("缺少本地令牌，请刷新工作台页面后重试")
+            return
         if u.path == "/api/pickdir":
             try:
                 self._json({"dir": _pick_dir()})
@@ -618,7 +660,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/update/apply":
             body = self._read_json()
             try:
-                n = upd.apply_update(body.get("zip_url"), body.get("zip_urls"))
+                # 只认「仓库 + 版本」，不接受调用方给的下载地址
+                n = upd.apply_update(repo=body.get("repo"), tag=body.get("tag"))
                 self._json({"ok": True, "files": n,
                             "message": "更新已下载并覆盖，重启程序后生效"})
             except Exception as exc:
@@ -729,10 +772,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     def do_OPTIONS(self):
+        if not self._origin_ok():
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin") or "")
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type,X-MutiToONE-Token")
         self.end_headers()
 
 

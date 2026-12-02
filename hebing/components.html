@@ -97,9 +97,26 @@ const $ = s => document.querySelector(s);
 const ID = 'linkswift';
 const PROJ_URL = 'https://github.com/Sy001-jpj/MutiToONE';
 
+let TOKEN = null;
+
+// 写操作要带本地令牌：本地服务会拒绝没有令牌的请求，
+// 防止任意网页通过 POST 驱动本机（详见 issue #1）
+async function getToken() {
+  if (TOKEN) return TOKEN;
+  try {
+    const r = await fetch('/api/ping');
+    const j = await r.json();
+    TOKEN = j.token || '';
+  } catch (e) { TOKEN = ''; }
+  return TOKEN;
+}
+
 async function api(path, body) {
-  const opt = body ? {method:'POST', headers:{'Content-Type':'application/json'},
-                      body: JSON.stringify(body)} : {};
+  const tk = await getToken();
+  const opt = body ? {method:'POST',
+                      headers:{'Content-Type':'application/json','X-MutiToONE-Token':tk},
+                      body: JSON.stringify(body)}
+                   : {headers:{'X-MutiToONE-Token':tk}};
   const r = await fetch(path, opt);
   const t = await r.text();
   try { return JSON.parse(t); } catch (e) { return {error: t}; }
